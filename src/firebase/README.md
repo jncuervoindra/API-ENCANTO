@@ -4,28 +4,38 @@ Clase sencilla de **Google Apps Script** para conectarse a Cloud Firestore (CRUD
 
 ## Configuración previa
 
-Credenciales de la service account (proyecto GCP con Cloud Firestore habilitado, rol `roles/datastore.user`, clave JSON descargada) en **Script Properties** del proyecto:
+Credenciales de la service account (proyecto GCP con Cloud Firestore habilitado, rol `roles/datastore.user`, clave JSON descargada). Los valores se definen una vez en `config.js` y `setFirebaseConfig()` los guarda en Script Properties; `Firestore` los recibe por el constructor.
 
-- `FIREBASE_PROJECT_ID` — ID del proyecto (p. ej. `mi-proyecto-123`)
-- `FIREBASE_CLIENT_EMAIL` — email de la service account
-- `FIREBASE_PRIVATE_KEY` — clave privada (`-----BEGIN PRIVATE KEY----- ...`)
-
-Las credenciales **nunca** van en el código; se leen con `PropertiesService`.
+La primera vez:
+1. En Firebase console: **Configuración del proyecto → Cuentas de servicio → Generar nueva clave privada**. Descarga el JSON.
+2. Ejecuta `setFirebaseConfig()` una vez desde el editor de GAS con los valores del JSON (`projectId`, `client_email`, `private_key`), o escríbelos a mano en las Script Properties.
+3. El resto del código usa `getFirebaseConfig()` para leer las credenciales, así que no queda ningún secreto en el repo.
 
 ## Autenticación
 
-Apps Script no usa el SDK oficial de Firebase. La clase:
+Apps Script no usa el SDK oficial de Firebase. La clase delega la autenticación en la librería **OAuth2** de Google:
 
-1. Firma un **JWT** (RS256) con la clave privada usando `Utilities.computeRsaSha256Signature`.
-2. Lo intercambia por un `access_token` en `https://oauth2.googleapis.com/token`.
+1. La librería firma el **JWT** (RS256) con la clave privada de la service account.
+2. Intercambia el JWT por un `access_token` en `https://oauth2.googleapis.com/token`.
 3. Llama a Firestore con `Authorization: Bearer <token>`.
 
-El token se cachea en memoria y se renueva antes de expirar. Autentica por **IAM** (service account), por lo que no depende de las Security Rules.
+La librería cachea el token en Script Properties y lo renueva cuando expira, así que no se pide uno nuevo en cada ejecución. Autentica por **IAM** (service account), por lo que no depende de las Security Rules.
+
+### Dependencia requerida
+
+El proyecto de Apps Script debe tener la librería **OAuth2** agregada (ya incluida en `appsscript.json` del deploy):
+
+- ID: `1B7FSrk5Zi6L1rSxxTDgDEUsPznukBFXZQZC2Q-EspbGgYzAQkWAoD5qvViY8vJZWMomF7HQEh4Q1FxM0kqKWXKp`
+- Versión: `44`, símbolo: `OAuth2`
 
 ## Uso
 
+`Firestore` recibe las credenciales por el constructor. `getFirebaseConfig()` las lee de Script Properties (lo que se guardó con `setFirebaseConfig()`):
+
 ```js
-const db = new Firestore();
+import { getFirebaseConfig } from "./config";
+
+const db = new Firestore(getFirebaseConfig());
 
 db.getCollection("users");                    // [{ id, ...campos }, ...]
 db.getDocument("users", "abc123");            // { id, ...campos } | null si no existe
@@ -45,11 +55,11 @@ db.deleteDocument("users", "abc123");
 
 ## Prueba de conexión
 
-Tras configurar las Script Properties y desplegar, agrega temporalmente en el editor de GAS:
+Tras ejecutar `setFirebaseConfig()` (con tus credenciales) y desplegar, agrega temporalmente en el editor de GAS:
 
 ```js
 function probarFirestore() {
-  const db = new Firestore();
+  const db = new Firestore(getFirebaseConfig());
 
   const nuevo = db.createDocument("users", { name: "Ana", edad: 30, activo: true });
   Logger.log("Creado: " + JSON.stringify(nuevo));

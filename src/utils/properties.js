@@ -62,4 +62,4 @@ class Properties {
   }
 }
 
-module.exports = { Properties };
+export { Properties };

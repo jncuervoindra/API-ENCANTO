@@ -1,7 +1,17 @@
 // index.js
-// Punto de entrada del bundle. Expone la clase Firestore en el ámbito global
-// de Apps Script para poder usarla desde doGet()/doPost() o el editor.
+// Punto de entrada del bundle. Expone doGet()/doPost() como puntos de entrada
+// del Web App de Apps Script y reenvía todas las peticiones al enrutador.
 
-const { Firestore } = require("./firebase/firebase");
+import { dispatch } from "./services/router.js";
+import { handlers } from "./modules/index.js";
 
-globalThis.Firestore = Firestore;
+function doGet(e) {
+  return dispatch(e, handlers, "GET");
+}
+
+function doPost(e) {
+  return dispatch(e, handlers, "POST");
+}
+
+global.doGet = doGet;
+global.doPost = doPost;

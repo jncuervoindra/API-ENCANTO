@@ -1,6 +1,11 @@
-const path = require("path");
+import GasPlugin from "gas-webpack-plugin";
+import path from "path";
+import { fileURLToPath } from "url";
 
-module.exports = {
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+export default {
   mode: "production",
 
   entry: "./src/index.js",
@@ -13,19 +18,12 @@ module.exports = {
   target: "web",
 
   module: {
-    rules: [
-      {
-        test: /\.js$/,
-        exclude: /node_modules/,
-        use: {
-          loader: "babel-loader",
-          options: {
-            presets: ["@babel/preset-env"],
-          },
-        },
-      },
-    ],
+    rules: [],
   },
+
+  plugins: [
+    new GasPlugin(),
+  ],
 
   optimization: {
     minimize: false,

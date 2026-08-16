@@ -9,11 +9,9 @@
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "type": "commonjs",
+  "type": "module",
   "devDependencies": {
-    "@babel/core": "^8.0.1",
-    "@babel/preset-env": "^8.0.2",
-    "babel-loader": "^10.1.1",
+    "gas-webpack-plugin": "^2.6.0",
     "webpack": "^5.109.2",
     "webpack-cli": "^7.2.2"
   }

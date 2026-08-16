@@ -1,36 +1,41 @@
 // firebase.js
 // Cliente CRUD para Cloud Firestore (Google Apps Script).
 //
-// Autenticación: cuenta de servicio. Se firma un JWT con la clave privada
-// (RS256) y se intercambia por un access_token en oauth2.googleapis.com.
-// Las credenciales se leen de Script Properties; NUNCA se escriben aquí.
+// Autenticación: cuenta de servicio gestionada por la librería OAuth2
+// (https://github.com/googleworkspace/Apps-Script-OAuth2), que firma el JWT,
+// obtiene el access_token y lo cachea en Script Properties.
+// Las credenciales se pasan en el constructor (permite usar varios proyectos
+// con una instancia por proyecto); nunca se escriben aquí.
 //
-// Variables requeridas (Project Settings > Script properties):
-//   FIREBASE_PROJECT_ID     -> ID del proyecto (p. ej. "mi-proyecto-123")
-//   FIREBASE_CLIENT_EMAIL   -> email de la service account
-//   FIREBASE_PRIVATE_KEY    -> clave privada ("-----BEGIN PRIVATE KEY----- ...")
+// Ej.:
+//   const db = new Firestore({ projectId, clientEmail, privateKey });
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
+// Scope mínimo que exige la API REST de Firestore. No da acceso a otros
+// servicios de Firebase (Auth, Realtime Database, Storage, Functions...);
+// "datastore" es el nombre histórico del scope, no activa Cloud Datastore.
 const FIRESTORE_SCOPE = "https://www.googleapis.com/auth/datastore";
 const FIRESTORE_BASE = "https://firestore.googleapis.com/v1";
+const OAUTH2_SERVICE_PREFIX = "Firestore-";
+
+// La clave del JSON de la service account llega con "\n" escapado.
+function normalizePrivateKey(pem) {
+  return String(pem).replace(/\\n/g, "\n");
+}
 
 class Firestore {
-  constructor() {
-    const props = PropertiesService.getScriptProperties();
-    this.projectId = props.getProperty("FIREBASE_PROJECT_ID");
-    this.clientEmail = props.getProperty("FIREBASE_CLIENT_EMAIL");
-    this.privateKey = props.getProperty("FIREBASE_PRIVATE_KEY");
-
-    if (!this.projectId || !this.clientEmail || !this.privateKey) {
+  constructor(config) {
+    if (!config || !config.projectId || !config.clientEmail || !config.privateKey) {
       throw new Error(
-        "Firestore: faltan credenciales. Configura FIREBASE_PROJECT_ID, " +
-          "FIREBASE_CLIENT_EMAIL y FIREBASE_PRIVATE_KEY en Script Properties."
+        "Firestore: faltan credenciales. Pasa { projectId, clientEmail, privateKey } " +
+          "en el constructor."
       );
     }
 
-    this._token = null;
-    this._tokenExpiresAt = 0;
-    this._keyBytes = null;
+    this.projectId = config.projectId;
+    this.clientEmail = config.clientEmail;
+    this.privateKey = normalizePrivateKey(config.privateKey);
+    this._service = null;
   }
 
   // Devuelve la lista de documentos de una colección.
@@ -68,11 +73,13 @@ class Firestore {
   // Ej.: db.updateDocument("users", "abc123", { name: "Ana María" })
   updateDocument(collection, documentId, data) {
     const fields = this._encodeFields(data);
-    const updated = this._request("patch", this._documentUrl(collection, documentId), {
-      fields: fields,
-      // updateMask limita el cambio a los campos enviados.
-      updateMask: { fieldPaths: Object.keys(fields) },
-    });
+    // updateMask viaja como query string (?updateMask.fieldPaths=...), no en el
+    // cuerpo; limita el cambio a los campos enviados.
+    const params = Object.keys(fields)
+      .map((p) => "updateMask.fieldPaths=" + encodeURIComponent(p))
+      .join("&");
+    const url = this._documentUrl(collection, documentId) + (params ? "?" + params : "");
+    const updated = this._request("patch", url, { fields: fields });
     return this._toJsDoc(updated);
   }
 
@@ -86,61 +93,30 @@ class Firestore {
   // Interno: token de acceso, peticiones HTTP y conversión de datos.
   // ---------------------------------------------------------------------------
 
-  // Obtiene (y cachea) un access_token de la service account.
+  // Obtiene el access_token de la service account. La librería OAuth2 lo
+  // cachea en Script Properties y lo renueva cuando expira.
   _getAccessToken() {
-    const now = Date.now();
-    if (this._token && now < this._tokenExpiresAt) {
-      return this._token;
+    const token = this._createService().getAccessToken();
+    if (!token) {
+      throw new Error(
+        "Firestore: error de autenticación con OAuth2 -> " + this._service.getLastError()
+      );
     }
-
-    const iat = Math.floor(now / 1000);
-    const header = { alg: "RS256", typ: "JWT" };
-    const claims = {
-      iss: this.clientEmail,
-      scope: FIRESTORE_SCOPE,
-      aud: TOKEN_URL,
-      iat: iat,
-      exp: iat + 3600,
-    };
-
-    const signingInput =
-      this._base64Url(JSON.stringify(header)) + "." + this._base64Url(JSON.stringify(claims));
-    const signature = Utilities.computeRsaSha256Signature(this._getKeyBytes(), signingInput);
-    const jwt = signingInput + "." + this._base64Url(signature);
-
-    const response = UrlFetchApp.fetch(TOKEN_URL, {
-      method: "post",
-      contentType: "application/x-www-form-urlencoded",
-      payload:
-        "grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=" +
-        encodeURIComponent(jwt),
-      muteHttpExceptions: true,
-    });
-
-    const body = JSON.parse(response.getContentText());
-    if (body.error !== undefined) {
-      throw new Error("Firestore: no se pudo obtener el token OAuth2 -> " + response.getContentText());
-    }
-
-    // Se renueva 60s antes de expirar para evitar rechazos por el límite.
-    this._token = body.access_token;
-    this._tokenExpiresAt = now + (body.expires_in - 60) * 1000;
-    return this._token;
+    return token;
   }
 
-  // Extrae los bytes DER de la clave privada (soporta el formato PEM y el "\n"
-  // escapado que se obtiene al pegar el JSON de la service account).
-  _getKeyBytes() {
-    if (!this._keyBytes) {
-      const pem = String(this.privateKey)
-        .trim()
-        .replace(/\\n/g, "\n")
-        .replace(/-----BEGIN [A-Z ]+-----/g, "")
-        .replace(/-----END [A-Z ]+-----/g, "")
-        .replace(/\s+/g, "");
-      this._keyBytes = Utilities.base64Decode(pem);
+  // Crea (una sola vez) el servicio OAuth2 de la librería. El nombre lleva el
+  // projectId para que los tokens de proyectos distintos no colisionen.
+  _createService() {
+    if (!this._service) {
+      this._service = OAuth2.createService(OAUTH2_SERVICE_PREFIX + this.projectId)
+        .setTokenUrl(TOKEN_URL)
+        .setScope(FIRESTORE_SCOPE)
+        .setPrivateKey(this.privateKey)
+        .setIssuer(this.clientEmail)
+        .setPropertyStore(PropertiesService.getScriptProperties());
     }
-    return this._keyBytes;
+    return this._service;
   }
 
   _collectionUrl(collection) {
@@ -197,14 +173,6 @@ class Firestore {
     return parts[parts.length - 1];
   }
 
-  _base64Url(bytesOrString) {
-    const encoded =
-      typeof bytesOrString === "string"
-        ? Utilities.base64EncodeWebSafe(bytesOrString, Utilities.Charset.UTF_8)
-        : Utilities.base64EncodeWebSafe(bytesOrString);
-    return encoded.replace(/=+$/, ""); // el JWT no admite el padding
-  }
-
   // JS -> Firestore
   _encodeFields(data) {
     const fields = {};
@@ -255,4 +223,4 @@ class Firestore {
   }
 }
 
-module.exports = { Firestore };
+export { Firestore };
